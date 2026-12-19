@@ -1,54 +1,56 @@
-import { spawn } from 'node:child_process';
-import { promises as fs } from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { spawn } from "node:child_process";
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const DEFAULT_ROTATIONS = 1;
 
-const IP_CHECK_URL = 'https://api.ipify.org/?format=json';
+const IP_CHECK_URL =
+    "https://api.ipify.org/?format=json";
 
-const ROTATION_TIMEOUT = 5 * 60 * 1000;
+const ROTATION_TIMEOUT =
+    5 * 60 * 1000;
+
 const POLL_INTERVAL = 5000;
 
 const CURL_CONNECT_TIMEOUT = 10;
 const CURL_MAX_TIME = 15;
-const CHANGE_IP_TIMEOUT = 30;
 
+const CHANGE_IP_TIMEOUT = 30;
 const CHANGE_IP_RETRY_INTERVAL = 250;
-const CHANGE_IP_RETRY_TIMEOUT = 30 * 1000;
+const CHANGE_IP_RETRY_TIMEOUT =
+    30 * 1000;
 
 const STATS_INTERVAL = 10;
 
 const ROUTER_NOT_READY_MESSAGE =
-    'Router is not available. Please try again later.';
+    "Router is not available. Please try again later.";
 
 const COLORS = {
-    reset: '\x1b[0m',
-    green: '\x1b[32m',
-    yellow: '\x1b[33m',
-    red: '\x1b[31m',
-    cyan: '\x1b[36m',
-    bold: '\x1b[1m'
+    reset: "\x1b[0m",
+    green: "\x1b[32m",
+    yellow: "\x1b[33m",
+    red: "\x1b[31m",
+    cyan: "\x1b[36m",
+    bold: "\x1b[1m"
 } as const;
 
-type Mode = 'normal' | 'no-repeat';
+type Mode =
+    | "normal"
+    | "no-repeat";
 
 type RotationCount =
     | number
-    | 'infinite';
+    | "infinite";
 
 interface Args {
     changeIpUrl?: string;
     proxyUrl?: string;
-
     mode: Mode;
-
     rotations: RotationCount;
     rotationsSpecified: boolean;
-
     intervalSeconds: number;
     intervalSpecified: boolean;
-
     deleteData: boolean;
 }
 
@@ -91,25 +93,48 @@ interface DuplicateRecovery {
 interface PersistedState {
     version: 1;
     mode: Mode;
-
     changeIpUrl: string;
     proxyUrl: string;
-
     totalRotations: RotationCount;
     completedRotations: number;
-
     intervalSeconds: number;
-
     testStartedAt: number;
-
     initialIp: string;
     currentIp: string;
-
     ipHistory: Record<string, number[]>;
-
     results: RotationResult[];
-
     duplicateRecoveries: DuplicateRecovery[];
+}
+
+interface Statistics {
+    totalRequests: number;
+    successfulRotations: number;
+    failedRotations: number;
+    uniqueIps: number;
+    repeatedIps: number;
+    repeatedIpShare: number;
+    firstNewIpTime: number;
+    averageInterval: number;
+    maxIpsPerHour: number;
+    averageTime: number;
+    p50: number;
+    p90: number;
+    p95: number;
+    p99: number;
+}
+
+interface ChangeIpResponse {
+    type:
+        | "empty"
+        | "error"
+        | "other";
+    message: string | null;
+}
+
+interface RotationWaitResult {
+    success: boolean;
+    newIp: string | null;
+    durationMs: number;
 }
 
 const SCRIPT_DIR = path.dirname(
@@ -119,12 +144,12 @@ const SCRIPT_DIR = path.dirname(
 const DATA_FILES: Record<Mode, string> = {
     normal: path.join(
         SCRIPT_DIR,
-        'rotation-results.json'
+        "rotation-results.json"
     ),
 
-    'no-repeat': path.join(
+    "no-repeat": path.join(
         SCRIPT_DIR,
-        'rotation-results-no-repeat.json'
+        "rotation-results-no-repeat.json"
     )
 };
 
@@ -132,50 +157,75 @@ function color(
     text: string,
     colorName: keyof typeof COLORS
 ): string {
-    return `${COLORS[colorName]}${text}${COLORS.reset}`;
-}
-
-function sleep(ms: number): Promise<void> {
-    return new Promise((resolve) =>
-        setTimeout(resolve, ms)
+    return (
+        `${COLORS[colorName]}` +
+        `${text}` +
+        `${COLORS.reset}`
     );
 }
 
-function formatDuration(ms: number): string {
+function sleep(
+    ms: number
+): Promise<void> {
+    return new Promise(
+        resolve => {
+            setTimeout(
+                resolve,
+                ms
+            );
+        }
+    );
+}
+
+function formatDuration(
+    ms: number
+): string {
     if (!Number.isFinite(ms)) {
-        return '-';
+        return "-";
     }
 
     return `${(ms / 1000).toFixed(1)} sec`;
 }
 
-function formatElapsed(ms: number): string {
+function formatElapsed(
+    ms: number
+): string {
     if (!Number.isFinite(ms)) {
-        return '-';
+        return "-";
     }
 
-    const totalSeconds = Math.max(
-        0,
-        Math.floor(ms / 1000)
-    );
+    const totalSeconds =
+        Math.max(
+            0,
+            Math.floor(ms / 1000)
+        );
 
-    const hours = Math.floor(
-        totalSeconds / 3600
-    );
+    const hours =
+        Math.floor(
+            totalSeconds / 3600
+        );
 
-    const minutes = Math.floor(
-        (totalSeconds % 3600) / 60
-    );
+    const minutes =
+        Math.floor(
+            (totalSeconds % 3600) / 60
+        );
 
     const seconds =
         totalSeconds % 60;
 
     if (hours > 0) {
-        return `${hours}h ${minutes}m ${seconds}s`;
+        return (
+            `${hours}h ` +
+            `${minutes}m ` +
+            `${seconds}s`
+        );
     }
 
     if (minutes > 0) {
-        return `${minutes}m ${seconds}s`;
+        return (
+            `${minutes}m ` +
+            `${seconds}s`
+        );
     }
 
     return `${seconds}s`;
@@ -188,10 +238,10 @@ function formatPercent(
 }
 
 function percentile(
-    values: number[],
+    values: readonly number[],
     percentileValue: number
 ): number {
-    if (!values.length) {
+    if (values.length === 0) {
         return 0;
     }
 
@@ -203,8 +253,11 @@ function percentile(
         (sorted.length - 1) *
         percentileValue;
 
-    const lower = Math.floor(index);
-    const upper = Math.ceil(index);
+    const lower =
+        Math.floor(index);
+
+    const upper =
+        Math.ceil(index);
 
     if (lower === upper) {
         return sorted[lower];
@@ -212,8 +265,11 @@ function percentile(
 
     return (
         sorted[lower] +
-        (sorted[upper] - sorted[lower]) *
-            (index - lower)
+        (
+            sorted[upper] -
+            sorted[lower]
+        ) *
+        (index - lower)
     );
 }
 
@@ -221,29 +277,31 @@ function maskProxyUrl(
     url: string
 ): string {
     try {
-        const parsed = new URL(url);
+        const parsed =
+            new URL(url);
 
         if (parsed.password) {
-            parsed.password = '***';
+            parsed.password = "***";
         }
 
         return parsed
             .toString()
-            .replace(/\/$/, '');
+            .replace(/\/$/, "");
+
     } catch {
         return url.replace(
             /(:\/\/[^:]+:)[^@]+(@)/,
-            '$1***$2'
+            "$1***$2"
         );
     }
 }
 
 function parseArgs(
-    argv: string[]
+    argv: readonly string[]
 ): Args {
     const positional: string[] = [];
 
-    let mode: Mode = 'normal';
+    let mode: Mode = "normal";
 
     let rotations: RotationCount =
         DEFAULT_ROTATIONS;
@@ -257,32 +315,29 @@ function parseArgs(
     let deleteData = false;
 
     for (const arg of argv) {
-        if (arg === '--no-repeat') {
-            mode = 'no-repeat';
+        if (arg === "--no-repeat") {
+            mode = "no-repeat";
             continue;
         }
 
-        if (arg === '--delete-data') {
+        if (arg === "--delete-data") {
             deleteData = true;
             continue;
         }
 
-        if (arg.startsWith('--rotations=')) {
+        if (
+            arg.startsWith(
+                "--rotations="
+            )
+        ) {
             const value =
                 arg.slice(
-                    '--rotations='.length
+                    "--rotations=".length
                 );
 
-            if (
-                value ===
-                'infinite'
-            ) {
-                rotations =
-                    'infinite';
-
-                rotationsSpecified =
-                    true;
-
+            if (value === "infinite") {
+                rotations = "infinite";
+                rotationsSpecified = true;
                 continue;
             }
 
@@ -290,66 +345,59 @@ function parseArgs(
                 Number(value);
 
             if (
-                !Number.isInteger(
-                    parsed
-                ) ||
+                !Number.isInteger(parsed) ||
                 parsed < 1
             ) {
                 throw new Error(
-                    '--rotations must be a positive integer or "infinite".'
+                    "--rotations must be a positive integer or \"infinite\"."
                 );
             }
 
             rotations = parsed;
-
-            rotationsSpecified =
-                true;
-
+            rotationsSpecified = true;
             continue;
         }
 
-        if (arg === '--rotations') {
+        if (arg === "--rotations") {
             throw new Error(
-                'Use --rotations=NUMBER or --rotations=infinite.'
+                "Use --rotations=NUMBER or --rotations=infinite."
             );
         }
 
-        if (arg.startsWith('--interval=')) {
+        if (
+            arg.startsWith(
+                "--interval="
+            )
+        ) {
             const value =
                 arg.slice(
-                    '--interval='.length
+                    "--interval=".length
                 );
 
             const parsed =
                 Number(value);
 
             if (
-                !Number.isFinite(
-                    parsed
-                ) ||
+                !Number.isFinite(parsed) ||
                 parsed < 0
             ) {
                 throw new Error(
-                    '--interval must be a non-negative number.'
+                    "--interval must be a non-negative number."
                 );
             }
 
-            intervalSeconds =
-                parsed;
-
-            intervalSpecified =
-                true;
-
+            intervalSeconds = parsed;
+            intervalSpecified = true;
             continue;
         }
 
-        if (arg === '--interval') {
+        if (arg === "--interval") {
             throw new Error(
-                'Use --interval=SECONDS.'
+                "Use --interval=SECONDS."
             );
         }
 
-        if (arg.startsWith('--')) {
+        if (arg.startsWith("--")) {
             throw new Error(
                 `Unknown option: ${arg}`
             );
@@ -361,15 +409,11 @@ function parseArgs(
     return {
         changeIpUrl: positional[0],
         proxyUrl: positional[1],
-
         mode,
-
         rotations,
         rotationsSpecified,
-
         intervalSeconds,
         intervalSpecified,
-
         deleteData
     };
 }
@@ -378,28 +422,31 @@ function printUsage(): void {
     console.log(`
 Usage:
 
-  node rotation-test.js "<CHANGE-IP URL>" "<SOCKS5 PROXY>"
+  node rotation.ts "<CHANGE-IP URL>" "<SOCKS5 PROXY>"
 
-  node rotation-test.js "<CHANGE-IP URL>" "<SOCKS5 PROXY>" --rotations=500
+  node rotation.ts "<CHANGE-IP URL>" "<SOCKS5 PROXY>" --rotations=500
 
-  node rotation-test.js "<CHANGE-IP URL>" "<SOCKS5 PROXY>" --rotations=infinite
+  node rotation.ts "<CHANGE-IP URL>" "<SOCKS5 PROXY>" --rotations=infinite
 
-  node rotation-test.js "<CHANGE-IP URL>" "<SOCKS5 PROXY>" --no-repeat
+  node rotation.ts "<CHANGE-IP URL>" "<SOCKS5 PROXY>" --no-repeat
 
-  node rotation-test.js "<CHANGE-IP URL>" "<SOCKS5 PROXY>" --no-repeat --rotations=500
+  node rotation.ts "<CHANGE-IP URL>" "<SOCKS5 PROXY>" --no-repeat --rotations=500
 
-  node rotation-test.js "<CHANGE-IP URL>" "<SOCKS5 PROXY>" --interval=30
+  node rotation.ts "<CHANGE-IP URL>" "<SOCKS5 PROXY>" --interval=30
 
-  node rotation-test.js --delete-data
+  node rotation.ts --delete-data
 
-  node rotation-test.js --delete-data --no-repeat
+  node rotation.ts --delete-data --no-repeat
 
 
 Default:
+
   1 additional rotation per invocation
 
 Rotation count:
+
   --rotations=NUMBER
+
   --rotations=infinite
 `);
 }
@@ -413,7 +460,8 @@ function getDataFile(
 async function deleteDataFile(
     mode: Mode
 ): Promise<void> {
-    const file = getDataFile(mode);
+    const file =
+        getDataFile(mode);
 
     try {
         await fs.unlink(file);
@@ -421,12 +469,13 @@ async function deleteDataFile(
         console.log(
             `Deleted: ${file}`
         );
+
     } catch (error) {
         const nodeError =
             error as NodeJS.ErrnoException;
 
         if (
-            nodeError.code === 'ENOENT'
+            nodeError.code === "ENOENT"
         ) {
             console.log(
                 `No saved data found: ${file}`
@@ -439,53 +488,196 @@ async function deleteDataFile(
     }
 }
 
+function isMode(
+    value: unknown
+): value is Mode {
+    return (
+        value === "normal" ||
+        value === "no-repeat"
+    );
+}
+
+function isRotationCount(
+    value: unknown
+): value is RotationCount {
+    return (
+        value === "infinite" ||
+        (
+            typeof value === "number" &&
+            Number.isInteger(value) &&
+            value >= 1
+        )
+    );
+}
+
+function isRotationResult(
+    value: unknown
+): value is RotationResult {
+    if (
+        typeof value !== "object" ||
+        value === null
+    ) {
+        return false;
+    }
+
+    const item =
+        value as Record<string, unknown>;
+
+    return (
+        typeof item.rotation === "number" &&
+        typeof item.success === "boolean" &&
+        (
+            typeof item.newIp === "string" ||
+            item.newIp === null
+        ) &&
+        typeof item.durationMs === "number" &&
+        typeof item.isRepeat === "boolean" &&
+        (
+            typeof item.successAt === "number" ||
+            item.successAt === null
+        ) &&
+        typeof item.attempts === "number"
+    );
+}
+
+function isDuplicateRecovery(
+    value: unknown
+): value is DuplicateRecovery {
+    if (
+        typeof value !== "object" ||
+        value === null
+    ) {
+        return false;
+    }
+
+    const item =
+        value as Record<string, unknown>;
+
+    return (
+        typeof item.rotation === "number" &&
+        typeof item.attempts === "number" &&
+        typeof item.additionalTimeMs === "number"
+    );
+}
+
+function isIpHistory(
+    value: unknown
+): value is Record<string, number[]> {
+    if (
+        typeof value !== "object" ||
+        value === null ||
+        Array.isArray(value)
+    ) {
+        return false;
+    }
+
+    return Object.values(
+        value
+    ).every(
+        item =>
+            Array.isArray(item) &&
+            item.every(
+                rotation =>
+                    typeof rotation === "number"
+            )
+    );
+}
+
+function isPersistedState(
+    value: unknown
+): value is PersistedState {
+    if (
+        typeof value !== "object" ||
+        value === null ||
+        Array.isArray(value)
+    ) {
+        return false;
+    }
+
+    const state =
+        value as Record<string, unknown>;
+
+    return (
+        state.version === 1 &&
+        isMode(state.mode) &&
+        typeof state.changeIpUrl === "string" &&
+        state.changeIpUrl.length > 0 &&
+        typeof state.proxyUrl === "string" &&
+        state.proxyUrl.length > 0 &&
+        isRotationCount(
+            state.totalRotations
+        ) &&
+        typeof state.completedRotations === "number" &&
+        Number.isInteger(
+            state.completedRotations
+        ) &&
+        state.completedRotations >= 0 &&
+        typeof state.intervalSeconds === "number" &&
+        Number.isFinite(
+            state.intervalSeconds
+        ) &&
+        state.intervalSeconds >= 0 &&
+        typeof state.testStartedAt === "number" &&
+        typeof state.initialIp === "string" &&
+        state.initialIp.length > 0 &&
+        typeof state.currentIp === "string" &&
+        state.currentIp.length > 0 &&
+        isIpHistory(
+            state.ipHistory
+        ) &&
+        Array.isArray(state.results) &&
+        state.results.every(
+            isRotationResult
+        ) &&
+        Array.isArray(
+            state.duplicateRecoveries
+        ) &&
+        state.duplicateRecoveries.every(
+            isDuplicateRecovery
+        )
+    );
+}
+
 async function loadState(
     mode: Mode
 ): Promise<PersistedState | null> {
-    const file = getDataFile(mode);
+    const file =
+        getDataFile(mode);
 
     try {
         const raw =
             await fs.readFile(
                 file,
-                'utf8'
+                "utf8"
             );
 
-        const state =
-            JSON.parse(
-                raw
-            ) as PersistedState;
+        const parsed: unknown =
+            JSON.parse(raw);
 
         if (
-            state.version !== 1 ||
-            state.mode !== mode ||
-            !state.changeIpUrl ||
-            !state.proxyUrl ||
-            !Array.isArray(
-                state.results
-            ) ||
-            !state.ipHistory
+            !isPersistedState(parsed)
         ) {
             throw new Error(
-                'Saved rotation data has an invalid format.'
+                "Saved rotation data has an invalid format."
             );
         }
 
         if (
-            typeof state.intervalSeconds !==
-            'number'
+            parsed.mode !== mode
         ) {
-            state.intervalSeconds =
-                0;
+            throw new Error(
+                "Saved rotation data belongs to a different mode."
+            );
         }
 
-        return state;
+        return parsed;
+
     } catch (error) {
         const nodeError =
             error as NodeJS.ErrnoException;
 
         if (
-            nodeError.code === 'ENOENT'
+            nodeError.code === "ENOENT"
         ) {
             return null;
         }
@@ -498,7 +690,9 @@ async function saveState(
     state: PersistedState
 ): Promise<void> {
     const file =
-        getDataFile(state.mode);
+        getDataFile(
+            state.mode
+        );
 
     const temporaryFile =
         `${file}.tmp`;
@@ -513,7 +707,7 @@ async function saveState(
     await fs.writeFile(
         temporaryFile,
         json,
-        'utf8'
+        "utf8"
     );
 
     await fs.rename(
@@ -532,28 +726,19 @@ function createState(
 ): PersistedState {
     return {
         version: 1,
-
         mode,
-
         changeIpUrl,
         proxyUrl,
-
         totalRotations: rotations,
         completedRotations: 0,
-
         intervalSeconds,
-
         testStartedAt: Date.now(),
-
         initialIp,
         currentIp: initialIp,
-
         ipHistory: {
             [initialIp]: [0]
         },
-
         results: [],
-
         duplicateRecoveries: []
     };
 }
@@ -572,8 +757,8 @@ function validateStateForRun(
         changeIpUrl
     ) {
         throw new Error(
-            'Saved data belongs to a different Change-IP URL. ' +
-            'Use --delete-data to start a new test.'
+            "Saved data belongs to a different Change-IP URL. " +
+            "Use --delete-data to start a new test."
         );
     }
 
@@ -582,40 +767,25 @@ function validateStateForRun(
         proxyUrl
     ) {
         throw new Error(
-            'Saved data belongs to a different proxy. ' +
-            'Use --delete-data to start a new test.'
+            "Saved data belongs to a different proxy. " +
+            "Use --delete-data to start a new test."
         );
     }
 
-    /*
-     * No --rotations specified:
-     *
-     * This invocation performs exactly
-     * one additional rotation.
-     */
-    if (
-        !rotationsSpecified
-    ) {
+    if (!rotationsSpecified) {
         state.totalRotations =
-            state.completedRotations +
-            1;
-    }
-
-    /*
-     * Explicit --rotations=N or
-     * --rotations=infinite.
-     */
-    else {
+            state.completedRotations + 1;
+    } else {
         if (
             requestedRotations !==
-                'infinite' &&
+                "infinite" &&
             state.completedRotations >
                 requestedRotations
         ) {
             throw new Error(
                 `Saved test already contains ${state.completedRotations} completed rotations. ` +
                 `Requested total: ${requestedRotations}. ` +
-                `Use --delete-data to start a new test.`
+                "Use --delete-data to start a new test."
             );
         }
 
@@ -623,70 +793,70 @@ function validateStateForRun(
             requestedRotations;
     }
 
-    if (
-        intervalSpecified
-    ) {
+    if (intervalSpecified) {
         state.intervalSeconds =
             requestedInterval;
     }
 }
 
 function runCurl(
-    args: string[],
+    args: readonly string[],
     timeoutMs: number
 ): Promise<CurlResult> {
     return new Promise(
-        (resolve) => {
+        resolve => {
             const startedAt =
                 Date.now();
 
             const child =
                 spawn(
-                    'curl.exe',
-                    args,
+                    "curl.exe",
+                    [...args],
                     {
                         windowsHide: true,
-
                         stdio: [
-                            'ignore',
-                            'pipe',
-                            'pipe'
+                            "ignore",
+                            "pipe",
+                            "pipe"
                         ]
                     }
                 );
 
-            let stdout = '';
-            let stderr = '';
+            let stdout = "";
+            let stderr = "";
             let finished = false;
 
             const timer =
-                setTimeout(() => {
-                    if (finished) {
-                        return;
-                    }
+                setTimeout(
+                    () => {
+                        if (finished) {
+                            return;
+                        }
 
-                    try {
-                        child.kill();
-                    } catch {
-                        // Ignore kill errors.
-                    }
+                        try {
+                            child.kill();
+                        } catch {
+                            // Ignore kill errors.
+                        }
 
-                    finish({
-                        success: false,
-                        stdout,
-                        stderr,
-                        error: 'timeout',
-                        timedOut: true,
-                        exitCode: null
-                    });
-                }, timeoutMs);
+                        finish({
+                            success: false,
+                            stdout,
+                            stderr,
+                            error: "timeout",
+                            timedOut: true,
+                            exitCode: null
+                        });
+                    },
+                    timeoutMs
+                );
 
-            function finish(
+            const finish = (
                 result: Omit<
                     CurlResult,
-                    'durationMs'
+                    "durationMs"
                 >
-            ): void {
+            ): void => {
                 if (finished) {
                     return;
                 }
@@ -701,10 +871,10 @@ function runCurl(
                         Date.now() -
                         startedAt
                 });
-            }
+            };
 
             child.stdout.on(
-                'data',
+                "data",
                 (data: Buffer) => {
                     stdout +=
                         data.toString();
@@ -712,15 +882,15 @@ function runCurl(
             );
 
             child.stderr.on(
-                'data',
+                "data",
                 (data: Buffer) => {
                     stderr +=
                         data.toString();
                 }
             );
 
-            child.on(
-                'error',
+            child.once(
+                "error",
                 (error: Error) => {
                     finish({
                         success: false,
@@ -734,9 +904,9 @@ function runCurl(
                 }
             );
 
-            child.on(
-                'close',
-                (code) => {
+            child.once(
+                "close",
+                code => {
                     finish({
                         success:
                             code === 0,
@@ -761,28 +931,21 @@ async function getProxyIp(
     const result =
         await runCurl(
             [
-                '--silent',
-                '--show-error',
-
-                '--connect-timeout',
+                "--silent",
+                "--show-error",
+                "--connect-timeout",
                 String(
                     CURL_CONNECT_TIMEOUT
                 ),
-
-                '--max-time',
+                "--max-time",
                 String(
                     CURL_MAX_TIME
                 ),
-
-                '--proxy',
+                "--proxy",
                 proxyUrl,
-
                 IP_CHECK_URL
             ],
-
-            CURL_MAX_TIME *
-                1000 +
-                1000
+            CURL_MAX_TIME * 1000 + 1000
         );
 
     if (
@@ -792,13 +955,12 @@ async function getProxyIp(
         return {
             success: false,
             ip: null,
-
             error:
                 result.timedOut
-                    ? 'timeout'
+                    ? "timeout"
                     : result.error ||
                       result.stderr.trim() ||
-                      'curl failed'
+                      "curl failed"
         };
     }
 
@@ -809,18 +971,16 @@ async function getProxyIp(
             );
 
         if (
-            typeof data !==
-                'object' ||
+            typeof data !== "object" ||
             data === null ||
-            !('ip' in data) ||
-            typeof data.ip !==
-                'string'
+            !("ip" in data) ||
+            typeof data.ip !== "string"
         ) {
             return {
                 success: false,
                 ip: null,
                 error:
-                    'Invalid IP API response'
+                    "Invalid IP API response"
             };
         }
 
@@ -831,7 +991,7 @@ async function getProxyIp(
             return {
                 success: false,
                 ip: null,
-                error: 'Empty IP'
+                error: "Empty IP"
             };
         }
 
@@ -840,11 +1000,11 @@ async function getProxyIp(
             ip,
             error: null
         };
+
     } catch (error) {
         return {
             success: false,
             ip: null,
-
             error:
                 error instanceof Error
                     ? error.message
@@ -855,20 +1015,13 @@ async function getProxyIp(
 
 function parseChangeIpResponse(
     stdout: string
-): {
-    type:
-        | 'empty'
-        | 'error'
-        | 'other';
-
-    message: string | null;
-} {
+): ChangeIpResponse {
     const body =
         stdout.trim();
 
     if (!body) {
         return {
-            type: 'empty',
+            type: "empty",
             message: null
         };
     }
@@ -878,33 +1031,29 @@ function parseChangeIpResponse(
             JSON.parse(body);
 
         if (
-            typeof data ===
-                'object' &&
+            typeof data === "object" &&
             data !== null &&
-            'error' in data &&
-            typeof data.error ===
-                'object' &&
+            "error" in data &&
+            typeof data.error === "object" &&
             data.error !== null &&
-            'message' in
-                data.error &&
-            typeof data.error
-                .message ===
-                'string'
+            "message" in data.error &&
+            typeof data.error.message === "string"
         ) {
             return {
-                type: 'error',
+                type: "error",
                 message:
                     data.error.message
             };
         }
 
         return {
-            type: 'other',
+            type: "other",
             message: null
         };
+
     } catch {
         return {
-            type: 'other',
+            type: "other",
             message: null
         };
     }
@@ -922,31 +1071,23 @@ async function requestChangeIp(
         const result =
             await runCurl(
                 [
-                    '--silent',
-                    '--show-error',
-
-                    '--request',
-                    'POST',
-
+                    "--silent",
+                    "--show-error",
+                    "--request",
+                    "POST",
                     changeIpUrl,
-
-                    '--header',
+                    "--header",
                     `Authorization: Bearer ${token}`,
-
-                    '--connect-timeout',
+                    "--connect-timeout",
                     String(
                         CURL_CONNECT_TIMEOUT
                     ),
-
-                    '--max-time',
+                    "--max-time",
                     String(
                         CHANGE_IP_TIMEOUT
                     )
                 ],
-
-                CHANGE_IP_TIMEOUT *
-                    1000 +
-                    1000
+                CHANGE_IP_TIMEOUT * 1000 + 1000
             );
 
         const response =
@@ -955,8 +1096,7 @@ async function requestChangeIp(
             );
 
         if (
-            response.type ===
-                'error' &&
+            response.type === "error" &&
             response.message ===
                 ROUTER_NOT_READY_MESSAGE
         ) {
@@ -978,8 +1118,7 @@ async function requestChangeIp(
         }
 
         return {
-            retryLimitReached:
-                false
+            retryLimitReached: false
         };
     }
 }
@@ -988,18 +1127,13 @@ async function waitForNewIp(
     proxyUrl: string,
     previousIp: string,
     rotationStartedAt: number
-): Promise<{
-    success: boolean;
-    newIp: string | null;
-    durationMs: number;
-}> {
+): Promise<RotationWaitResult> {
     const deadline =
         rotationStartedAt +
         ROTATION_TIMEOUT;
 
     while (
-        Date.now() <
-        deadline
+        Date.now() < deadline
     ) {
         const result =
             await getProxyIp(
@@ -1008,15 +1142,11 @@ async function waitForNewIp(
 
         if (
             result.success &&
-            result.ip !==
-                previousIp
+            result.ip !== previousIp
         ) {
             return {
                 success: true,
-
-                newIp:
-                    result.ip,
-
+                newIp: result.ip,
                 durationMs:
                     Date.now() -
                     rotationStartedAt
@@ -1037,9 +1167,7 @@ async function waitForNewIp(
 
     return {
         success: false,
-
         newIp: null,
-
         durationMs:
             Date.now() -
             rotationStartedAt
@@ -1047,22 +1175,22 @@ async function waitForNewIp(
 }
 
 function getStatistics(
-    results: RotationResult[],
-    ipHistory: Map<
+    results: readonly RotationResult[],
+    ipHistory: ReadonlyMap<
         string,
         number[]
     >
-) {
+): Statistics {
     const successful =
         results.filter(
-            (result) =>
+            result =>
                 result.success
         );
 
     const durations =
         successful
             .map(
-                (result) =>
+                result =>
                     result.durationMs
             )
             .filter(
@@ -1071,14 +1199,14 @@ function getStatistics(
 
     const repeatedIps =
         successful.filter(
-            (result) =>
+            result =>
                 result.isRepeat
         ).length;
 
     const successTimes =
         successful
             .map(
-                (result) =>
+                result =>
                     result.successAt
             )
             .filter(
@@ -1096,29 +1224,26 @@ function getStatistics(
 
     const firstRotation =
         results.find(
-            (result) =>
-                result.rotation ===
-                    1 &&
+            result =>
+                result.rotation === 1 &&
                 result.success
         );
 
-    const intervals: number[] =
-        [];
+    const intervals: number[] = [];
 
     for (
         let i = 1;
-        i <
-            successTimes.length;
+        i < successTimes.length;
         i++
     ) {
         intervals.push(
             successTimes[i] -
-                successTimes[i - 1]
+            successTimes[i - 1]
         );
     }
 
     const averageInterval =
-        intervals.length
+        intervals.length > 0
             ? intervals.reduce(
                   (
                       sum,
@@ -1153,10 +1278,11 @@ function getStatistics(
         repeatedIps,
 
         repeatedIpShare:
-            successful.length
-                ? (repeatedIps /
-                      successful.length) *
-                  100
+            successful.length > 0
+                ? (
+                      repeatedIps /
+                      successful.length
+                  ) * 100
                 : 0,
 
         firstNewIpTime:
@@ -1169,7 +1295,7 @@ function getStatistics(
         maxIpsPerHour,
 
         averageTime:
-            durations.length
+            durations.length > 0
                 ? durations.reduce(
                       (
                           sum,
@@ -1181,25 +1307,29 @@ function getStatistics(
                   durations.length
                 : 0,
 
-        p50: percentile(
-            durations,
-            0.50
-        ),
+        p50:
+            percentile(
+                durations,
+                0.50
+            ),
 
-        p90: percentile(
-            durations,
-            0.90
-        ),
+        p90:
+            percentile(
+                durations,
+                0.90
+            ),
 
-        p95: percentile(
-            durations,
-            0.95
-        ),
+        p95:
+            percentile(
+                durations,
+                0.95
+            ),
 
-        p99: percentile(
-            durations,
-            0.99
-        )
+        p99:
+            percentile(
+                durations,
+                0.99
+            )
     };
 }
 
@@ -1211,15 +1341,14 @@ function padCell(
         value
     ).padEnd(
         width,
-        ' '
+        " "
     );
 }
 
 function printTable(
-    headers: string[],
-    rows: unknown[][],
-    widths: number[] | null =
-        null
+    headers: readonly string[],
+    rows: readonly (readonly unknown[])[],
+    widths: readonly number[] | null = null
 ): void {
     const allRows = [
         headers,
@@ -1235,14 +1364,11 @@ function printTable(
                 const maxContentLength =
                     Math.max(
                         ...allRows.map(
-                            (
-                                row
-                            ) =>
+                            row =>
                                 String(
                                     row[
                                         columnIndex
-                                    ] ??
-                                        ''
+                                    ] ?? ""
                                 ).length
                         )
                     );
@@ -1269,32 +1395,32 @@ function printTable(
     const top =
         `┌${actualWidths
             .map(
-                (width) =>
-                    '─'.repeat(
+                width =>
+                    "─".repeat(
                         width + 2
                     )
             )
-            .join('┬')}┐`;
+            .join("┬")}┐`;
 
     const middle =
         `├${actualWidths
             .map(
-                (width) =>
-                    '─'.repeat(
+                width =>
+                    "─".repeat(
                         width + 2
                     )
             )
-            .join('┼')}┤`;
+            .join("┼")}┤`;
 
     const bottom =
         `└${actualWidths
             .map(
-                (width) =>
-                    '─'.repeat(
+                width =>
+                    "─".repeat(
                         width + 2
                     )
             )
-            .join('┴')}┘`;
+            .join("┴")}┘`;
 
     console.log(top);
 
@@ -1312,14 +1438,12 @@ function printTable(
                         ]
                     )
             )
-            .join(' │ ')} │`
+            .join(" │ ")} │`
     );
 
     console.log(middle);
 
-    for (
-        const row of rows
-    ) {
+    for (const row of rows) {
         console.log(
             `│ ${row
                 .map(
@@ -1334,9 +1458,7 @@ function printTable(
                             ]
                         )
                 )
-                .join(
-                    ' │ '
-                )} │`
+                .join(" │ ")} │`
         );
     }
 
@@ -1344,13 +1466,12 @@ function printTable(
 }
 
 function getRepeatRows(
-    ipHistory: Map<
+    ipHistory: ReadonlyMap<
         string,
         number[]
     >
 ): unknown[][] {
-    const rows: unknown[][] =
-        [];
+    const rows: unknown[][] = [];
 
     for (
         const [
@@ -1359,24 +1480,19 @@ function getRepeatRows(
         ] of ipHistory.entries()
     ) {
         if (
-            rotations.length <=
-            1
+            rotations.length <= 1
         ) {
             continue;
         }
 
         const repetitionCount =
-            rotations.length -
-            1;
+            rotations.length - 1;
 
         const rotationLabels =
             rotations.map(
-                (
-                    rotation
-                ) =>
-                    rotation ===
-                    0
-                        ? 'Initial'
+                rotation =>
+                    rotation === 0
+                        ? "Initial"
                         : String(
                               rotation
                           )
@@ -1388,19 +1504,17 @@ function getRepeatRows(
                 repetitionCount
             ),
             rotationLabels.join(
-                ', '
+                ", "
             )
         ]);
     }
 
-    if (
-        !rows.length
-    ) {
+    if (rows.length === 0) {
         return [
             [
-                'No repeated IPs',
-                '0',
-                '-'
+                "No repeated IPs",
+                "0",
+                "-"
             ]
         ];
     }
@@ -1416,30 +1530,28 @@ function getRepeatRows(
 
 function getDuplicateRecoveryRows(
     duplicateRecoveries:
-        DuplicateRecovery[]
+        readonly DuplicateRecovery[]
 ): unknown[][] {
     if (
-        !duplicateRecoveries.length
+        duplicateRecoveries.length === 0
     ) {
         return [
             [
-                'No duplicate IPs detected',
-                '-',
-                '-'
+                "No duplicate IPs detected",
+                "-",
+                "-"
             ]
         ];
     }
 
     return duplicateRecoveries.map(
-        (item) => [
+        item => [
             String(
                 item.rotation
             ),
-
             String(
                 item.attempts
             ),
-
             formatDuration(
                 item.additionalTimeMs
             )
@@ -1467,167 +1579,146 @@ function printStatistics(
             ipHistory
         );
 
-    console.log('');
+    console.log("");
 
     printTable(
         [
-            'Metric',
-            'Result'
+            "Metric",
+            "Result"
         ],
-
         [
             [
-                'Total requests',
+                "Total requests",
                 String(
                     stats.totalRequests
                 )
             ],
-
             [
-                'Successful rotations',
+                "Successful rotations",
                 String(
                     stats.successfulRotations
                 )
             ],
-
             [
-                'Failed rotations',
+                "Failed rotations",
                 String(
                     stats.failedRotations
                 )
             ],
-
             [
-                'Unique IP addresses',
+                "Unique IP addresses",
                 String(
                     stats.uniqueIps
                 )
             ],
-
             [
-                'Repeated IPs',
+                "Repeated IPs",
                 String(
                     stats.repeatedIps
                 )
             ],
-
             [
-                'Repeated IP share',
+                "Repeated IP share",
                 formatPercent(
                     stats.repeatedIpShare
                 )
             ],
-
             [
-                'Maximum new IPs per hour',
-                stats.maxIpsPerHour >
-                    0
+                "Maximum new IPs per hour",
+                stats.maxIpsPerHour > 0
                     ? String(
                           Math.round(
                               stats.maxIpsPerHour
                           )
                       )
-                    : '-'
+                    : "-"
             ]
         ],
-
         [
             40,
             30
         ]
     );
 
-    console.log('');
+    console.log("");
 
     printTable(
         [
-            'Metric',
-            'Result'
+            "Metric",
+            "Result"
         ],
-
         [
             [
-                'Time to first new IP after IP change request',
+                "Time to first new IP after IP change request",
                 formatDuration(
                     stats.firstNewIpTime
                 )
             ],
-
             [
-                'Next rotation request',
-                state.intervalSeconds >
-                    0
+                "Next rotation request",
+                state.intervalSeconds > 0
                     ? `After ${state.intervalSeconds} sec interval`
-                    : 'Immediately after new IP'
+                    : "Immediately after new IP"
             ],
-
             [
-                'Average time to new IP',
+                "Average time to new IP",
                 formatDuration(
                     stats.averageTime
                 )
             ],
-
             [
-                'P50',
+                "P50",
                 formatDuration(
                     stats.p50
                 )
             ],
-
             [
-                'P90',
+                "P90",
                 formatDuration(
                     stats.p90
                 )
             ],
-
             [
-                'P95',
+                "P95",
                 formatDuration(
                     stats.p95
                 )
             ],
-
             [
-                'P99',
+                "P99",
                 formatDuration(
                     stats.p99
                 )
             ],
-
             [
-                'Time since test start',
+                "Time since test start",
                 formatElapsed(
                     now -
-                        state.testStartedAt
+                    state.testStartedAt
                 )
             ]
         ],
-
         [
             60,
             35
         ]
     );
 
-    console.log('');
+    console.log("");
 
     if (
         state.mode ===
-        'no-repeat'
+        "no-repeat"
     ) {
         printTable(
             [
-                'Rotation',
-                'Number of attempts',
-                'Additional Change-IP'
+                "Rotation",
+                "Number of attempts",
+                "Additional Change-IP"
             ],
-
             getDuplicateRecoveryRows(
                 state.duplicateRecoveries
             ),
-
             [
                 12,
                 20,
@@ -1637,15 +1728,13 @@ function printStatistics(
     } else {
         printTable(
             [
-                'IP Address',
-                'Number of repetitions',
-                'Rotations'
+                "IP Address",
+                "Number of repetitions",
+                "Rotations"
             ],
-
             getRepeatRows(
                 ipHistory
             ),
-
             [
                 20,
                 22,
@@ -1660,7 +1749,7 @@ function isFinished(
 ): boolean {
     if (
         state.totalRotations ===
-        'infinite'
+        "infinite"
     ) {
         return false;
     }
@@ -1685,7 +1774,7 @@ function shouldPrintStatistics(
 
     if (
         state.totalRotations !==
-            'infinite' &&
+            "infinite" &&
         rotation ===
             state.totalRotations
     ) {
@@ -1699,15 +1788,14 @@ async function waitInterval(
     state: PersistedState
 ): Promise<void> {
     if (
-        state.intervalSeconds <=
-        0
+        state.intervalSeconds <= 0
     ) {
         return;
     }
 
     await sleep(
         state.intervalSeconds *
-            1000
+        1000
     );
 }
 
@@ -1715,9 +1803,22 @@ async function askHidden(
     question: string
 ): Promise<string> {
     return new Promise(
-        (resolve) => {
+        (resolve, reject) => {
             const stdin =
                 process.stdin;
+
+            if (
+                !stdin.isTTY ||
+                !process.stdout.isTTY
+            ) {
+                reject(
+                    new Error(
+                        "Hidden input requires an interactive terminal."
+                    )
+                );
+
+                return;
+            }
 
             process.stdout.write(
                 question
@@ -1730,36 +1831,36 @@ async function askHidden(
             stdin.resume();
 
             stdin.setEncoding(
-                'utf8'
+                "utf8"
             );
 
-            let answer = '';
+            let answer = "";
+
+            function cleanup(): void {
+                stdin.setRawMode(
+                    false
+                );
+
+                stdin.pause();
+
+                stdin.removeListener(
+                    "data",
+                    onData
+                );
+            }
 
             function onData(
                 data: string
             ): void {
-                for (
-                    const char of data
-                ) {
+                for (const char of data) {
                     if (
-                        char ===
-                            '\r' ||
-                        char ===
-                            '\n'
+                        char === "\r" ||
+                        char === "\n"
                     ) {
-                        stdin.setRawMode(
-                            false
-                        );
-
-                        stdin.pause();
-
-                        stdin.removeListener(
-                            'data',
-                            onData
-                        );
+                        cleanup();
 
                         process.stdout.write(
-                            '\n'
+                            "\n"
                         );
 
                         resolve(
@@ -1770,38 +1871,29 @@ async function askHidden(
                     }
 
                     if (
-                        char ===
-                        '\u0003'
+                        char === "\u0003"
                     ) {
-                        stdin.setRawMode(
-                            false
-                        );
-
-                        stdin.pause();
-
-                        stdin.removeListener(
-                            'data',
-                            onData
-                        );
+                        cleanup();
 
                         process.stdout.write(
-                            '\n'
+                            "\n"
                         );
 
-                        process.exit(
-                            1
+                        reject(
+                            new Error(
+                                "Operation cancelled."
+                            )
                         );
+
+                        return;
                     }
 
                     if (
-                        char ===
-                            '\u007f' ||
-                        char ===
-                            '\b'
+                        char === "\u007f" ||
+                        char === "\b"
                     ) {
                         if (
-                            answer.length >
-                            0
+                            answer.length > 0
                         ) {
                             answer =
                                 answer.slice(
@@ -1810,7 +1902,7 @@ async function askHidden(
                                 );
 
                             process.stdout.write(
-                                '\b \b'
+                                "\b \b"
                             );
                         }
 
@@ -1818,23 +1910,21 @@ async function askHidden(
                     }
 
                     if (
-                        char >=
-                            ' ' &&
-                        char <=
-                            '~'
+                        char >= " " &&
+                        char <= "~"
                     ) {
                         answer +=
                             char;
 
                         process.stdout.write(
-                            '*'
+                            "*"
                         );
                     }
                 }
             }
 
             stdin.on(
-                'data',
+                "data",
                 onData
             );
         }
@@ -1844,14 +1934,9 @@ async function askHidden(
 async function main(): Promise<void> {
     const args =
         parseArgs(
-            process.argv.slice(
-                2
-            )
+            process.argv.slice(2)
         );
 
-    /*
-     * Data deletion.
-     */
     if (
         args.deleteData
     ) {
@@ -1860,7 +1945,7 @@ async function main(): Promise<void> {
             args.proxyUrl
         ) {
             throw new Error(
-                '--delete-data cannot be used together with Change-IP URL or proxy.'
+                "--delete-data cannot be used together with Change-IP URL or proxy."
             );
         }
 
@@ -1877,9 +1962,9 @@ async function main(): Promise<void> {
     ) {
         printUsage();
 
-        process.exit(
-            1
-        );
+        process.exitCode = 1;
+
+        return;
     }
 
     const changeIpUrl =
@@ -1891,7 +1976,7 @@ async function main(): Promise<void> {
     const mode =
         args.mode;
 
-    console.log('');
+    console.log("");
 
     console.log(
         `Change-IP: ${changeIpUrl}`
@@ -1908,8 +1993,7 @@ async function main(): Promise<void> {
     );
 
     if (
-        args.intervalSeconds >
-        0
+        args.intervalSeconds > 0
     ) {
         console.log(
             `Interval: ${args.intervalSeconds} sec`
@@ -1917,44 +2001,36 @@ async function main(): Promise<void> {
     }
 
     if (
-        mode ===
-        'no-repeat'
+        mode === "no-repeat"
     ) {
         console.log(
             `Mode: ${color(
-                'NO-REPEAT',
-                'cyan'
+                "NO-REPEAT",
+                "cyan"
             )}`
         );
     }
 
-    console.log('');
+    console.log("");
 
     const token =
         await askHidden(
-            'Enter API token: '
+            "Enter API token: "
         );
 
     if (!token) {
-        console.error(
-            'API token is required.'
-        );
-
-        process.exit(
-            1
+        throw new Error(
+            "API token is required."
         );
     }
 
-    console.log('');
+    console.log("");
 
     let state =
         await loadState(
             mode
         );
 
-    /*
-     * Continue an existing test.
-     */
     if (state) {
         validateStateForRun(
             state,
@@ -1966,16 +2042,6 @@ async function main(): Promise<void> {
             args.rotationsSpecified
         );
 
-        /*
-         * IMPORTANT:
-         *
-         * If --rotations was not specified,
-         * validateStateForRun() changes
-         * totalRotations from the old completed
-         * count to completedRotations + 1.
-         *
-         * Save it before checking isFinished().
-         */
         await saveState(
             state
         );
@@ -1983,16 +2049,13 @@ async function main(): Promise<void> {
         console.log(
             color(
                 `Resuming saved test: ${state.completedRotations}/${state.totalRotations} rotations completed`,
-                'cyan'
+                "cyan"
             )
         );
+
     } else {
-        /*
-         * First launch:
-         * get the initial IP and create JSON state.
-         */
         console.log(
-            'Getting initial IP through SOCKS5...'
+            "Getting initial IP through SOCKS5..."
         );
 
         const initialResult =
@@ -2004,15 +2067,11 @@ async function main(): Promise<void> {
             !initialResult.success ||
             !initialResult.ip
         ) {
-            console.error(
+            throw new Error(
                 `Failed to get initial IP: ${
                     initialResult.error ||
-                    'unknown error'
+                    "unknown error"
                 }`
-            );
-
-            process.exit(
-                1
             );
         }
 
@@ -2033,23 +2092,18 @@ async function main(): Promise<void> {
         console.log(
             `Initial IP: ${color(
                 initialResult.ip,
-                'cyan'
+                "cyan"
             )}`
         );
     }
 
-    /*
-     * This check is now performed only AFTER
-     * validateStateForRun() has updated
-     * totalRotations.
-     */
     if (
         isFinished(state)
     ) {
         console.log(
             color(
                 `Test already completed: ${state.completedRotations}/${state.totalRotations} rotations`,
-                'green'
+                "green"
             )
         );
 
@@ -2061,34 +2115,33 @@ async function main(): Promise<void> {
     }
 
     /*
-     * Main rotation loop.
+     * Keep the number of rotations already
+     * completed when entering the loop.
+     *
+     * This is important for --interval.
+     * The previous implementation compared
+     * the current rotation with
+     * state.completedRotations, but that value
+     * changes during the loop, making the
+     * interval condition effectively false.
      */
+    const completedAtStart =
+        state.completedRotations;
+
     for (
         let rotation =
-            state.completedRotations +
-            1;
+            completedAtStart + 1;
 
         state.totalRotations ===
-            'infinite' ||
+            "infinite" ||
         rotation <=
             state.totalRotations;
 
         rotation++
     ) {
-        /*
-         * Interval is measured from successful
-         * completion of the previous rotation
-         * to the next Change-IP request.
-         *
-         * No interval before the first rotation.
-         *
-         * Duplicate recovery in --no-repeat
-         * never uses this interval.
-         */
         if (
             rotation >
-            state.completedRotations +
-                1
+                completedAtStart + 1
         ) {
             await waitInterval(
                 state
@@ -2101,20 +2154,18 @@ async function main(): Promise<void> {
         const rotationStartedAt =
             Date.now();
 
-        let additionalTimeMs =
-            0;
+        let additionalTimeMs = 0;
 
         let attempts = 0;
 
-        let duplicateFound =
-            false;
+        let duplicateFound = false;
 
-        console.log('');
+        console.log("");
 
         console.log(
             color(
                 `Rotation ${rotation}/${state.totalRotations}`,
-                'bold'
+                "bold"
             )
         );
 
@@ -2122,14 +2173,6 @@ async function main(): Promise<void> {
             `Previous IP: ${previousIp}`
         );
 
-        /*
-         * In normal mode:
-         * one Change-IP request per rotation.
-         *
-         * In no-repeat mode:
-         * continue requesting Change-IP until
-         * the returned IP was never seen before.
-         */
         while (true) {
             attempts++;
 
@@ -2137,7 +2180,7 @@ async function main(): Promise<void> {
                 Date.now();
 
             console.log(
-                'Sending IP change request'
+                "Sending IP change request"
             );
 
             const changeResult =
@@ -2173,8 +2216,8 @@ async function main(): Promise<void> {
 
                 console.log(
                     color(
-                        'Rotation failed: router was not available within 30 sec',
-                        'red'
+                        "Rotation failed: router was not available within 30 sec",
+                        "red"
                     )
                 );
 
@@ -2216,8 +2259,8 @@ async function main(): Promise<void> {
 
                 console.log(
                     color(
-                        'Rotation failed: new IP was not received within 5 minutes',
-                        'red'
+                        "Rotation failed: new IP was not received within 5 minutes",
+                        "red"
                     )
                 );
 
@@ -2227,29 +2270,17 @@ async function main(): Promise<void> {
             const newIp =
                 rotationResult.newIp;
 
-            /*
-             * IP was already seen previously.
-             */
             const isRepeat =
                 Object.prototype.hasOwnProperty.call(
                     state.ipHistory,
                     newIp
                 );
 
-            /*
-             * NO-REPEAT:
-             *
-             * Do not finish the rotation.
-             *
-             * Request another IP immediately.
-             */
             if (
-                mode ===
-                    'no-repeat' &&
+                mode === "no-repeat" &&
                 isRepeat
             ) {
-                duplicateFound =
-                    true;
+                duplicateFound = true;
 
                 additionalTimeMs +=
                     Date.now() -
@@ -2258,25 +2289,20 @@ async function main(): Promise<void> {
                 console.log(
                     `New IP: ${color(
                         newIp,
-                        'red'
+                        "red"
                     )}`
                 );
 
                 console.log(
                     color(
-                        'Duplicate IP detected. Requesting another IP...',
-                        'red'
+                        "Duplicate IP detected. Requesting another IP...",
+                        "red"
                     )
                 );
 
                 continue;
             }
 
-            /*
-             * Save the IP to history.
-             *
-             * Rotation 0 is the initial IP.
-             */
             const previousRotations =
                 state.ipHistory[
                     newIp
@@ -2313,13 +2339,8 @@ async function main(): Promise<void> {
             state.completedRotations =
                 rotation;
 
-            /*
-             * Save duplicate recovery information
-             * only when a duplicate was encountered.
-             */
             if (
-                mode ===
-                    'no-repeat' &&
+                mode === "no-repeat" &&
                 duplicateFound
             ) {
                 state.duplicateRecoveries.push(
@@ -2331,10 +2352,6 @@ async function main(): Promise<void> {
                 );
             }
 
-            /*
-             * Persist immediately after every
-             * successfully completed rotation.
-             */
             await saveState(
                 state
             );
@@ -2342,14 +2359,14 @@ async function main(): Promise<void> {
             console.log(
                 `New IP: ${color(
                     newIp,
-                    'green'
+                    "green"
                 )}`
             );
 
             console.log(
                 `IP changed: ${color(
-                    'Yes',
-                    'green'
+                    "Yes",
+                    "green"
                 )}`
             );
 
@@ -2360,8 +2377,7 @@ async function main(): Promise<void> {
             );
 
             if (
-                mode ===
-                'no-repeat'
+                mode === "no-repeat"
             ) {
                 if (
                     duplicateFound
@@ -2375,35 +2391,34 @@ async function main(): Promise<void> {
 
                 console.log(
                     `New IP: ${color(
-                        'Yes',
-                        'green'
+                        "Yes",
+                        "green"
                     )}`
                 );
+
             } else if (
                 isRepeat
             ) {
                 const firstRotation =
-                    previousRotations[
-                        0
-                    ];
+                    previousRotations[0];
 
                 const firstRotationLabel =
-                    firstRotation ===
-                    0
-                        ? 'initial IP'
+                    firstRotation === 0
+                        ? "initial IP"
                         : `rotation ${firstRotation}`;
 
                 console.log(
                     `New IP: ${color(
                         `No, repeated at ${firstRotationLabel}`,
-                        'red'
+                        "red"
                     )}`
                 );
+
             } else {
                 console.log(
                     `New IP: ${color(
-                        'Yes',
-                        'green'
+                        "Yes",
+                        "green"
                     )}`
                 );
             }
@@ -2411,25 +2426,18 @@ async function main(): Promise<void> {
             break;
         }
 
-        /*
-         * Statistics:
-         *
-         * - every 10 rotations
-         * - at the end of a finite test
-         * - every 10 rotations in infinite mode
-         */
         if (
             shouldPrintStatistics(
                 rotation,
                 state
             )
         ) {
-            console.log('');
+            console.log("");
 
             console.log(
                 color(
                     `Statistics after ${rotation} rotations`,
-                    'bold'
+                    "bold"
                 )
             );
 
@@ -2439,21 +2447,18 @@ async function main(): Promise<void> {
         }
     }
 
-    /*
-     * No separate FINAL STATISTICS block.
-     */
     if (
         state.totalRotations !==
-            'infinite' &&
+            "infinite" &&
         state.completedRotations >=
             state.totalRotations
     ) {
-        console.log('');
+        console.log("");
 
         console.log(
             color(
                 `Test completed: ${state.totalRotations} rotations`,
-                'green'
+                "green"
             )
         );
     }
@@ -2461,7 +2466,7 @@ async function main(): Promise<void> {
 
 main().catch(
     (error: unknown) => {
-        console.error('');
+        console.error("");
 
         console.error(
             color(
@@ -2470,10 +2475,10 @@ main().catch(
                         ? error.message
                         : String(error)
                 }`,
-                'red'
+                "red"
             )
         );
 
-        process.exit(1);
+        process.exitCode = 1;
     }
 );

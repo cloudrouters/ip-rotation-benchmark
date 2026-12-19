@@ -51,7 +51,7 @@ export function createNodeIo(o: NodeIoOptions): Io {
       if (res.exitCode !== 0 || out === null || out.status === 0) {
         return { kind: "unreachable", detail: curlFailure(res) };
       }
-      return { kind: "answer", status: out.status, error: errorField(out.body) };
+      return { kind: "answer", status: out.status, error: errorField(out.body), remoteIp: out.remoteIp };
     },
     readIp,
     now: () => performance.now(),

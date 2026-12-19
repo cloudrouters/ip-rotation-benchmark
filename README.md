@@ -17,7 +17,7 @@ npx @cloudrouters/ip-rotation-benchmark --socks5 login:password@host:port --link
 The output shows the SOCKS5 password and the link masked, one line per rotation, and at the end the result:
 
 ```
-IP rotation benchmark 1.0.0
+IP rotation benchmark 1.1.0
 SOCKS5:    socks5h://login:***@203.0.113.9:1080
 Link:      https://example.com/…ink
 Rotations: 100
@@ -88,7 +88,7 @@ console.log(summarize(records, io.now() - t0, startIp));
 
 - `runTest(options, io, signal?)` is an async generator of events: `start`, `rotation`, `stopped`, `finished`. It starts the next rotation only when you ask for the next event, so to pause, stop asking: the rotation in flight finishes and is recorded. To continue later, call `runTest` again with `options.history` (`startIp` and the records so far). An `AbortSignal` interrupts the test at once.
 - `summarize(records, activeMs, startIp)` is a pure function that gives every metric above. Pass the test time without pauses as `activeMs`.
-- `io` is everything the test does outside itself: `changeIp`, `readIp`, `now` (monotonic), `wallNow` and `sleep`. `createNodeIo` runs `curl`; the SOCKS5 password and the link go to `curl` through stdin, never through its arguments. Give `runTest` your own `io` to run the test elsewhere or to test your code without a network.
+- `io` is everything the test does outside itself: `changeIp`, `readIp`, `now` (monotonic), `wallNow` and `sleep`. `createNodeIo` runs `curl`; the SOCKS5 password and the link go to `curl` through stdin, never through its arguments. Give `runTest` your own `io` to run the test elsewhere or to test your code without a network. A link answer of `createNodeIo` also carries `remoteIp`, the address `curl` connected to: a caller that pins the link host with `linkExtraArgs: ["--resolve", "host:port:ip"]` can check that the call went where it was pinned.
 
 ## Develop
 

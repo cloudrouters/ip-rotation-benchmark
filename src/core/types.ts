@@ -37,7 +37,8 @@ export type TestEvent =
   | { type: "finished" };
 
 export type LinkAnswer =
-  | { kind: "answer"; status: number; error: string | null }
+  /** `remoteIp`: the address curl connected to, for a caller that pinned it (`--resolve`) and checks it. */
+  | { kind: "answer"; status: number; error: string | null; remoteIp?: string }
   | { kind: "unreachable"; detail: string };
 
 export type IpRead = { ok: true; ip: string } | { ok: false; detail: string };

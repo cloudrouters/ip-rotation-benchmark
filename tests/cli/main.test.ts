@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { runCli, type CliDeps } from "../../src/cli/main.js";
 import type { Io } from "../../src/core/types.js";
 import { answer, fakeIo, ok, unreachable } from "../helpers/fake-io.js";
+import { VERSION } from "../../src/version.js";
 
 const SOCKS = "user:secret@203.0.113.9:1080";
 const LINK = "https://example.com/api/ip/AbCdEfGhIjKlMnOpQrStUvWxRzg";
@@ -40,7 +41,7 @@ describe("runCli", () => {
     const code = await runCli(["--socks5", SOCKS, "--link", LINK, "--rotations", "10"], t.d);
     expect(code).toBe(0);
     expect(t.text().split("\n")).toEqual([
-      "IP rotation benchmark 1.0.0",
+      `IP rotation benchmark ${VERSION}`,
       "SOCKS5:    socks5h://user:***@203.0.113.9:1080",
       "Link:      https://example.com/api/ip/…Rzg",
       "Rotations: 10",

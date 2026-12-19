@@ -1,326 +1,105 @@
-# IP Rotation Benchmark for a Dedicated Modem
+# IP rotation benchmark
 
-A tool for testing the number of repeated IP addresses and the speed at which an Internet service provider assigns IP addresses through a dedicated modem.
+How often does your IP repeat? Mobile operators often hand out the same IP again. This benchmark calls your **IP change link**, reads the exit IP through your **SOCKS5** proxy until it changes, and repeats that for 10, 50, 100 or 500 rotations, or without a limit. At the end you get how many IPs were repeats and how long each change took.
 
-## How the IP Rotation Test Works
+The same code runs the online test at [cloud-routers.com/rotation-test](https://cloud-routers.com/rotation-test).
 
-For each rotation, the program:
+## Run it
 
-1. Saves the current IP address;
-2. Sends an API `change IP` request;
-3. Waits for a new IP address from the Internet service provider;
-4. Checks the received IP address through SOCKS5;
-5. Compares it with the previous IP address;
-6. Saves the result;
-7. Moves to the next rotation.
+You need [Node.js](https://nodejs.org/) 20 or newer and `curl` (built into Windows 10 and later, macOS and most Linux systems).
 
-In normal mode, a repeated IP address is recorded as a repeat.
+```bash
+npx @cloudrouters/ip-rotation-benchmark --socks5 login:password@host:port --link "https://example.com/your-ip-change-link" --rotations 100
+```
 
-In `--no-repeat` mode, when a repeated IP is detected, an additional `change IP` request is performed until an IP address that has not appeared in the test history is received.
+`--rotations` is `10`, `50`, `100`, `500` or `no-limit`. A field you leave out is asked for, so the password and the link do not have to go into your shell history. Ctrl+C stops the test without a result.
 
-## Installation
+The output shows the SOCKS5 password and the link masked, one line per rotation, and at the end the result:
 
-1. Download the repository: **Code / Download ZIP**
-2. Extract the archive.
-3. Download and install Node.js: https://nodejs.org/en/download
-4. Open the repository directory in your operating system's console (CMD or another terminal).
-5. Install the dependencies:
+```
+IP rotation benchmark 1.0.0
+SOCKS5:    socks5h://login:***@203.0.113.9:1080
+Link:      https://example.com/…ink
+Rotations: 100
+
+Rotation  IP                                         Change time  Time
+   Start  203.0.113.42                                       N/A  14:02:00
+       1  203.0.113.77                                    34.4 s  14:02:34
+       2  203.0.113.42     Same IP as before test         41.0 s  14:03:15
+       3  N/A              No new IP within 5 min      5 min 6 s  14:08:21
+...
+
+4% of new IPs were repeats: 4 of 99.
+Unique IPs      96
+Avg. IP change  38.6 s
+Total time      1 h 4 min
+...
+```
+
+Exit codes: `0` the test finished, `1` it stopped (the reason is printed), `2` a wrong argument, `130` Ctrl+C.
+
+## What one rotation does
+
+1. Calls the IP change link with `GET`. Redirects are not followed.
+2. Reads the IP only after the link answered:
+   - **2xx**: reads the exit IP through SOCKS5 again and again, with no pause, until it differs from the previous one, for up to 5 minutes after the answer. A failed read is retried after 0.25 s, then 0.5, 1 and up to 2 s.
+   - **an `error` of `same_ip` or `ip_not_changed`** in the JSON answer: one read at once.
+   - **504 with the `error` `change_timeout`**: the change is still running, so the link is called again in the same rotation, for up to 16 minutes from the first call.
+   - **401, 403, 404, 410 or a redirect**: the test stops; nothing is recorded.
+   - **any other answer**: a failed rotation with the HTTP code; no IP is read.
+3. Records the outcome:
+   - **new IP**: an IP not seen in this test before;
+   - **repeat** ("Same IP as rotation N"): an IP seen before, the start IP included;
+   - **failed**: no new IP within 5 minutes, the link failed or could not be reached, or no read through SOCKS5 succeeded.
+
+The test stops after three failed rotations of the same kind in a row (the link fails, the link cannot be reached, SOCKS5 does not answer), and when the very first rotation brings no new IP within 5 minutes: then the link most likely does not change the IP at all.
+
+The exit IP is read from `api.ipify.org`, `ipv4.icanhazip.com` and `2ip.io`. The test keeps to the service that answered and moves to the next one when it fails. An answer counts only if it is an IPv4 address that can be an exit IP (not a private, loopback or carrier-NAT address).
+
+## How the result is counted
+
+| Metric | Meaning |
+|---|---|
+| Total requests | Rotations done |
+| Successful rotations | Rotations that brought an IP different from the previous one, new or repeated |
+| Unique IP addresses | Different IPs seen, the start IP included |
+| Repeated IPs, share | Repeats, and repeats among successful rotations |
+| Avg. IP change, P50…P99 | Time from the first call of the link to the new IP, over successful rotations (nearest-rank percentiles) |
+| Max new IPs per hour | Successful rotations per hour of test time |
+| Repeated IPs table | Each IP seen more than once, with the rotations it was seen at; most seen first |
+
+## Use it as a library
+
+```ts
+import { createNodeIo, runTest, summarize, type RotationRecord } from "@cloudrouters/ip-rotation-benchmark";
+
+const io = createNodeIo({ socks5Url: "socks5h://login:password@203.0.113.9:1080", userAgent: "my-app/1.0" });
+const records: RotationRecord[] = [];
+let startIp = "";
+const t0 = io.now();
+
+for await (const event of runTest({ linkUrl: "https://example.com/your-ip-change-link", rotations: 10 }, io)) {
+  if (event.type === "start") startIp = event.ip;
+  if (event.type === "rotation") records.push(event.record);
+  if (event.type === "stopped") console.log("stopped:", event.reason);
+}
+console.log(summarize(records, io.now() - t0, startIp));
+```
+
+- `runTest(options, io, signal?)` is an async generator of events: `start`, `rotation`, `stopped`, `finished`. It starts the next rotation only when you ask for the next event, so to pause, stop asking: the rotation in flight finishes and is recorded. To continue later, call `runTest` again with `options.history` (`startIp` and the records so far). An `AbortSignal` interrupts the test at once.
+- `summarize(records, activeMs, startIp)` is a pure function that gives every metric above. Pass the test time without pauses as `activeMs`.
+- `io` is everything the test does outside itself: `changeIp`, `readIp`, `now` (monotonic), `wallNow` and `sleep`. `createNodeIo` runs `curl`; the SOCKS5 password and the link go to `curl` through stdin, never through its arguments. Give `runTest` your own `io` to run the test elsewhere or to test your code without a network.
+
+## Develop
 
 ```bash
 npm install
+npm test          # Vitest
+npm run typecheck
+npm run lint
+npm start -- --help
 ```
 
-## Quick Start
+## License
 
-To perform one rotation and obtain a unique IP address that has never been previously assigned by the Internet service provider:
-
-```bash
-npm run rotation -- "https://cloud-routers.com/api/v1/ports/id/change-ip" "socks5://login:pass@ip:port" --no-repeat
-```
-
-After starting, the program will ask for the **API key**.
-
-The API key is entered securely and is not displayed on the screen.
-
-## Example Output
-
-<pre>
-<b>Rotation 1/1</b>
-Previous IP: 188.28.90.112
-Sending IP change request
-New IP: <span style="color:#32CD32">188.28.70.140</span>
-IP changed: <span style="color:#32CD32"><b>Yes</b></span>
-Change time: 38.7 sec
-New IP: <span style="color:#32CD32"><b>Yes</b></span>
-</pre>
-
-## Parameters
-
-General command format:
-
-```bash
-npm run rotation -- "CHANGE-IP-URL" "SOCKS5-PROXY" [OPTIONS]
-```
-
-Without additional parameters, one rotation is performed:
-
-```bash
-npm run rotation -- "CHANGE-IP-URL" "SOCKS5-PROXY"
-```
-
-Each rotation performs one `change IP` request and checks the resulting IP address.
-
-If the received IP has already appeared previously, it is recorded as a repeated IP, but it is not discarded. The rotation simply continues.
-
-This allows you to see the actual repeat rate during sequential IP rotations.
-
-If the test has already been run before, the next rotation is added to the saved results.
-
-### `--no-repeat`
-
-Use the `--no-repeat` parameter to enable this mode:
-
-```bash
-npm run rotation -- "CHANGE-IP-URL" "SOCKS5-PROXY" --no-repeat
-```
-
-A repeated IP is not considered a successful rotation result.
-
-If the received IP has already appeared previously, the program automatically performs an additional `change IP` request and checks the IP again.
-
-This process continues until a new unique IP address is received.
-
-Additional attempts are not counted as separate rotations and are recorded separately in the statistics.
-
-### `--rotations=NUMBER`
-
-Specifies the number of rotations to be performed automatically:
-
-```bash
-npm run rotation -- "CHANGE-IP-URL" "SOCKS5-PROXY" --rotations=100
-```
-
-If 40 rotations have already been completed and the test was stopped, running the test with `--rotations=100` will continue from rotation 41 and finish after rotation 100.
-
-Can be combined with `--no-repeat`:
-
-```bash
-npm run rotation -- "CHANGE-IP-URL" "SOCKS5-PROXY" --rotations=100 --no-repeat
-```
-
-### `--rotations=infinite`
-
-Starts an infinite rotation loop:
-
-```bash
-npm run rotation -- "CHANGE-IP-URL" "SOCKS5-PROXY" --rotations=infinite
-```
-
-The test can be stopped with `Ctrl+C` and continued later using the same command.
-
-Can be combined with `--no-repeat`:
-
-```bash
-npm run rotation -- "CHANGE-IP-URL" "SOCKS5-PROXY" --rotations=infinite --no-repeat
-```
-
-### `--interval=SECONDS`
-
-Specifies the delay between successfully completed rotations in seconds:
-
-```bash
-npm run rotation -- "CHANGE-IP-URL" "SOCKS5-PROXY" --rotations=100 --interval=30
-```
-
-Can be combined with `--no-repeat`:
-
-```bash
-npm run rotation -- "CHANGE-IP-URL" "SOCKS5-PROXY" --rotations=100 --no-repeat --interval=30
-```
-
-It can also be used with an infinite test:
-
-```bash
-npm run rotation -- "CHANGE-IP-URL" "SOCKS5-PROXY" --rotations=infinite --interval=30
-```
-
-```bash
-npm run rotation -- "CHANGE-IP-URL" "SOCKS5-PROXY" --rotations=infinite --no-repeat --interval=30
-```
-
-When a repeated IP is detected in `--no-repeat` mode, additional `change IP` requests are performed within the same rotation. The `--interval` delay is not applied between these additional attempts.
-
-## Saving and Resuming
-
-Results are automatically saved after each completed rotation.
-
-Separate files are used:
-
-```text
-rotation-results.json
-rotation-results-no-repeat.json
-```
-
-This allows you to:
-
-* stop the test and continue it later;
-* avoid losing results when the program is terminated;
-* run the test in multiple parts;
-* use separate saved states for normal mode and `--no-repeat`.
-
-When the program is started again, it continues the existing test from the last saved rotation.
-
-For example:
-
-```text
-100 rotations planned
-        ↓
-40 rotations completed
-        ↓
-test stopped
-        ↓
-test started again
-        ↓
-continues from rotation 41
-```
-
-Saved results are associated with the `change IP` URL and SOCKS5 proxy being used.
-
-If the URL or SOCKS5 proxy has changed, the saved test is not used as a continuation of the new test. In this case, the old data can be deleted using `--delete-data`.
-
-## Deleting Results
-
-Each mode uses a separate results file.
-
-Delete data for normal mode:
-
-```bash
-npm run rotation -- --delete-data
-```
-
-Delete data for `--no-repeat` mode:
-
-```bash
-npm run rotation -- --delete-data --no-repeat
-```
-
-After the corresponding file is deleted, the next run starts a new test by obtaining the initial IP address.
-
-For example:
-
-```text
-rotation-results.json
-        ↓
---delete-data
-        ↓
-old test deleted
-        ↓
-next run starts from the beginning
-```
-
-Deleting the data for one mode does not delete the results of the other mode.
-
-## Statistics
-
-After each series of rotations, the program displays statistics.
-
-### Main Statistics
-
-| **Metric**               | **Result** |
-| ------------------------ | ---------: |
-| Total requests           |        500 |
-| Successful rotations     |        500 |
-| Failed rotations         |          0 |
-| Unique IP addresses      |        501 |
-| Repeated IPs             |          0 |
-| Repeated IP share        |         0% |
-| Maximum new IPs per hour |        102 |
-
-**Total requests** — the number of completed rotations.
-
-**Successful rotations** — the number of rotations completed without an error.
-
-**Failed rotations** — the number of rotations that ended with an error.
-
-**Unique IP addresses** includes the initial IP address. Therefore, 500 successful rotations without repeats result in 501 unique IP addresses.
-
-**Repeated IPs** — the number of received IP addresses that had already appeared previously.
-
-**Repeated IP share** — the percentage of repeated IP addresses among all completed rotations.
-
-**Maximum new IPs per hour** — the estimated rate of obtaining new IP addresses per hour, based on the average interval between successful rotations.
-
-### Rotation Time
-
-| **Metric**                                   |               **Result** |
-| -------------------------------------------- | -----------------------: |
-| Time to first new IP after IP change request |                 34.4 sec |
-| Next rotation request                        | Immediately after new IP |
-| Average time to new IP                       |                 38.6 sec |
-| P50                                          |                        — |
-| P90                                          |                        — |
-| P95                                          |                        — |
-| P99                                          |                        — |
-| Time since test start                        |                        — |
-
-**Time to first new IP after IP change request** — the time from the Change-IP request until a new IP address is received.
-
-**Next rotation request** — when the next Change-IP request is performed after receiving a new IP.
-
-**Average time to new IP** — the average time required to obtain a new IP address.
-
-**P50 / P90 / P95 / P99** — percentile distribution of the time required to obtain a new IP address.
-
-**Time since test start** — the time elapsed since the beginning of the current saved test.
-
-### Repeated IP Address Statistics
-
-In normal mode, the program displays a list of IP addresses that appeared repeatedly:
-
-| **IP Address** | **Number of repetitions** | **Rotations**                        |
-| -------------- | ------------------------: | ------------------------------------ |
-| 188.28.80.159  |                         8 | 41, 120, 194, 224, 264, 290, 342, 38 |
-| …              |                         … | …                                    |
-
-**IP Address** — the IP address that appeared repeatedly.
-
-**Number of repetitions** — how many times this IP appeared again during the test.
-
-**Rotations** — the rotation numbers on which this IP was received.
-
-If there are no repeats:
-
-```text
-No repeated IPs
-```
-
-In `--no-repeat` mode, instead of a list of repeated IP addresses, the program displays information about rotations where additional `change IP` requests were required to obtain a unique IP address:
-
-| **Rotation** | **Number of attempts** | **Additional Change-IP** |
-| ------------ | ---------------------: | -----------------------: |
-| 54           |                      2 |                 68.5 sec |
-| …            |                      … |                        … |
-
-**Rotation** — the rotation number.
-
-**Number of attempts** — the total number of attempts to obtain a unique IP within this rotation.
-
-**Additional Change-IP** — the time spent on additional attempts after a repeated IP was detected.
-
-For example:
-
-```text
-Rotation: 54
-Number of attempts: 2
-```
-
-In this case, the first attempt received a repeated IP, while the second attempt received a new IP.
-
-## API Key
-
-The API key is created in the personal account:
-
-https://cloud-routers.com/app/apikeys
-
-The API key is entered separately after starting the program and is not stored in the saved results.
-
+MIT

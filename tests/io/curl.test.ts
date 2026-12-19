@@ -145,24 +145,30 @@ describe("curl against a local HTTP server", () => {
   const signal = () => new AbortController().signal;
 
   it("2xx: the code, no error", async () => {
-    expect(await io().changeIp(`${base}/ok`, signal())).toEqual({ kind: "answer", status: 200, error: null });
+    expect(await io().changeIp(`${base}/ok`, signal())).toEqual({ kind: "answer", status: 200, error: null, remoteIp: "127.0.0.1" });
   });
 
   it("an error answer: the code and the `error` field", async () => {
-    expect(await io().changeIp(`${base}/timeout`, signal())).toEqual({ kind: "answer", status: 504, error: "change_timeout" });
+    expect(await io().changeIp(`${base}/timeout`, signal())).toEqual({ kind: "answer", status: 504, error: "change_timeout", remoteIp: "127.0.0.1" });
   });
 
   it("a body that is not JSON: the code, no error", async () => {
-    expect(await io().changeIp(`${base}/text`, signal())).toEqual({ kind: "answer", status: 503, error: null });
+    expect(await io().changeIp(`${base}/text`, signal())).toEqual({ kind: "answer", status: 503, error: null, remoteIp: "127.0.0.1" });
   });
 
   it("a redirect is not followed", async () => {
-    expect(await io().changeIp(`${base}/redirect`, signal())).toEqual({ kind: "answer", status: 302, error: null });
+    expect(await io().changeIp(`${base}/redirect`, signal())).toEqual({ kind: "answer", status: 302, error: null, remoteIp: "127.0.0.1" });
     expect(redirectTargetHits).toBe(0);
   });
 
   it("a huge body still gives the code", async () => {
-    expect(await io().changeIp(`${base}/big`, signal())).toEqual({ kind: "answer", status: 200, error: null });
+    expect(await io().changeIp(`${base}/big`, signal())).toEqual({ kind: "answer", status: 200, error: null, remoteIp: "127.0.0.1" });
+  });
+
+  it("gives the address curl connected to, for a caller that pinned it with --resolve", async () => {
+    const port = new URL(base).port;
+    const pinned = createNodeIo({ socks5Url: SOCKS, userAgent: UA, linkExtraArgs: ["--resolve", `pinned.test:${port}:127.0.0.1`] });
+    expect(await pinned.changeIp(`http://pinned.test:${port}/ok`, signal())).toEqual({ kind: "answer", status: 200, error: null, remoteIp: "127.0.0.1" });
   });
 
   it("sends our User-Agent", async () => {

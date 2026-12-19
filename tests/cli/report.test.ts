@@ -63,7 +63,7 @@ describe("lines", () => {
     [{ kind: "socks5_unreachable", detail: "curl exit 97" }, "SOCKS5 not responding"],
   ] as const)("failed: %j", (failure, text) => {
     expect(formatRotation(rec({ outcome: "failed", ip: null, failure, changeMs: 305_000 }))).toBe(
-      `      35  N/A              ${text.padEnd(24)}  5 min 5 s  14:24:10`,
+      `      35  N/A              ${text.padEnd(24)}    5 min 5 s  14:24:10`,
     );
   });
 });
@@ -134,7 +134,9 @@ describe("result (screen 4)", () => {
   });
 
   it("no successful rotation: N/A instead of times", () => {
-    const failed: RotationRecord = { ...records[3] as RotationRecord, n: 1 };
+    const fourth = records[3];
+    if (fourth === undefined) throw new Error("fixture");
+    const failed: RotationRecord = { ...fourth, n: 1 };
     const lines = formatResult(summarize([failed], 400_000, "203.0.113.1")).split("\n");
     expect(lines[0]).toBe("0% of new IPs were repeats: 0 of 0.");
     expect(lines).toContain("Avg. IP change  N/A");

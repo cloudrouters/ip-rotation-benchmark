@@ -338,7 +338,7 @@ describe("runTest: options and flow", () => {
     const reason = new Error("lease lost");
     const io = fakeIo({
       read: [ok("203.0.113.1")],
-      change: [{ ...answer(200), onCall: () => ctrl.abort(reason) }],
+      change: [{ ...answer(200), onCall: () => { ctrl.abort(reason); } }],
     });
     const gen = runTest(opts(), io, ctrl.signal);
     await gen.next();

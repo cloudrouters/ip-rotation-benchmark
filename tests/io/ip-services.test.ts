@@ -32,11 +32,7 @@ describe("parseIpv4", () => {
 
 describe("IP_SERVICES", () => {
   it("are three services that answer a bare IPv4 over HTTPS", () => {
-    expect(IP_SERVICES).toEqual([
-      "https://api.ipify.org",
-      "https://ipv4.icanhazip.com",
-      "https://yandex.ru/internet/api/v0/ip",
-    ]);
+    expect(IP_SERVICES).toEqual(["https://api.ipify.org", "https://ipv4.icanhazip.com", "https://2ip.io"]);
   });
 });
 

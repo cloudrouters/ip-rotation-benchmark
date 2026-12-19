@@ -53,6 +53,8 @@ export function fakeIo(script: { change?: Step<LinkAnswer>[]; read?: Step<IpRead
     if (step === undefined) return Promise.reject(new Error(`fake io: no ${name} step left`));
     log.push(name);
     step.onCall?.();
+    // onCall may abort the signal; the linter cannot see that through the callback.
+    // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
     if (signal.aborted) return Promise.reject(signal.reason as Error);
     t += step.ms;
     return Promise.resolve(step.result);

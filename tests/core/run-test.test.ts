@@ -193,10 +193,32 @@ describe("runTest: rotation outcomes", () => {
   it.each([
     [409, "change_in_progress"],
     [429, "rate_limited"],
-    [500, "change_failed"],
+    [429, null],
     [502, "router_unavailable"],
+    [502, "no_free_router"],
     [503, "service_busy"],
     [504, "change_not_started"],
+    [503, null],
+    [500, "some_other_error"],
+  ])("a transient failure (HTTP %i %s): the link is called again after a pause in the same rotation", async (status, error) => {
+    const io = fakeIo({
+      read: [ok("203.0.113.1"), ok("203.0.113.1"), ok("203.0.113.2")],
+      change: [answer(status, error), answer(200)],
+    });
+    const events = await collect(runTest(opts(), io), 2);
+    expect(rotations(events)[0]).toMatchObject({ n: 1, outcome: "new", ip: "203.0.113.2", changeMs: 5000 + 250 + 5000 + 1000 });
+    expect(io.sleeps).toEqual([250]);
+    expect(io.log).toEqual(["read", "change", "change", "read", "read"]);
+  });
+
+  it.each([
+    [500, "change_failed"],
+    [409, "no_unique_ip"],
+    [502, "ip_unverified"],
+    [503, "history_unavailable"],
+    [503, "change_interrupted"],
+    [400, null],
+    [405, null],
     [418, null],
   ])("any other answer (HTTP %i %s): failed rotation with the code, no IP read", async (status, error) => {
     const s = script("203.0.113.1", []);
@@ -213,34 +235,25 @@ describe("runTest: rotation outcomes", () => {
   });
 
   it("three failing answers in a row stop the test with the last code and when it started", async () => {
-    const io = fakeIo({ read: [ok("203.0.113.1")], change: [answer(503), answer(502), answer(503)] });
+    const io = fakeIo({
+      read: [ok("203.0.113.1")],
+      change: [answer(500, "change_failed"), answer(409, "no_unique_ip"), answer(500, "change_failed")],
+    });
     const events = await collect(runTest(opts(), io));
     expect(rotations(events)).toHaveLength(3);
     expect(last(events)).toEqual({
       type: "stopped",
-      reason: { kind: "link_failing", status: 503, since: WALL0 + 500 + 5000 },
+      reason: { kind: "link_failing", status: 500, since: WALL0 + 500 + 5000 },
     });
-  });
-
-  it("no network to the link: failed rotation at once; three in a row stop", async () => {
-    const io = fakeIo({ read: [ok("203.0.113.1")], change: [unreachable(), unreachable(), unreachable()] });
-    const events = await collect(runTest(opts(), io));
-    expect(rotations(events).map((r) => r.failure)).toEqual([
-      { kind: "link_unreachable", detail: "curl exit 7" },
-      { kind: "link_unreachable", detail: "curl exit 7" },
-      { kind: "link_unreachable", detail: "curl exit 7" },
-    ]);
-    expect(last(events)).toEqual({ type: "stopped", reason: { kind: "link_unreachable", since: WALL0 + 1500 } });
-    expect(io.log).toEqual(["read", "change", "change", "change"]);
   });
 
   it("a success between failures resets the count", async () => {
     const s = script("203.0.113.1", []);
-    s.change.push(answer(503), answer(503));
+    s.change.push(answer(500, "change_failed"), answer(500, "change_failed"));
     const g = goodRotation("203.0.113.2", "203.0.113.1");
     s.change.push(...g.change);
     s.read.push(...g.read);
-    s.change.push(answer(503));
+    s.change.push(answer(500, "change_failed"));
     const g2 = goodRotation("203.0.113.3", "203.0.113.2");
     s.change.push(...g2.change);
     s.read.push(...g2.read);
@@ -385,7 +398,7 @@ describe("runTest: options and flow", () => {
     });
     const history = { startIp: "203.0.113.1", records: [failed(1), failed(2)] };
     const g = goodRotation("203.0.113.2", "203.0.113.1");
-    const io = fakeIo({ read: [ok("203.0.113.1"), ...g.read], change: [answer(503), ...g.change] });
+    const io = fakeIo({ read: [ok("203.0.113.1"), ...g.read], change: [answer(500, "change_failed"), ...g.change] });
     const events = await collect(runTest(opts({ history }), io), 3);
     expect(events.some((e) => e.type === "stopped")).toBe(false);
     expect(rotations(events).map((r) => r.n)).toEqual([3, 4]);
@@ -400,5 +413,91 @@ describe("runTest: options and flow", () => {
     const events = await collect(runTest(opts({ history }), io));
     expect(events.map((e) => e.type)).toEqual(["start", "finished"]);
     expect(io.log).toEqual(["read"]);
+  });
+});
+
+describe("runTest: a failing link is polled for up to 5 minutes", () => {
+  const ROUTER_DOWN = (ms = 500) => answer(502, "router_unavailable", ms);
+
+  it("502 for 3 seconds, then 2xx: one successful rotation, the wait counts in its time (test 83a947ce)", async () => {
+    const io = fakeIo({
+      read: [ok("203.0.113.1"), ok("203.0.113.1"), ok("203.0.113.2")],
+      change: [ROUTER_DOWN(), ROUTER_DOWN(), ROUTER_DOWN(), answer(200, null, 500)],
+    });
+    const events = await collect(runTest(opts(), io), 2);
+    expect(io.sleeps).toEqual([250, 500, 1000]);
+    expect(rotations(events)).toEqual([
+      { n: 1, at: WALL0 + 500 + 4750, changeMs: 3750 + 1000, outcome: "new", ip: "203.0.113.2", firstSeenAt: null, failure: null },
+    ]);
+  });
+
+  it("failing for 5 minutes: one failed rotation with the last code, then a stop since the first failure", async () => {
+    const io = fakeIo({ read: [ok("203.0.113.1")], change: times(200, answer(503)) });
+    const events = await collect(runTest(opts(), io));
+    expect(rotations(events)).toHaveLength(1);
+    expect(rotations(events)[0]).toMatchObject({ n: 1, outcome: "failed", ip: null, failure: { kind: "link_error", status: 503 } });
+    expect(last(events)).toEqual({ type: "stopped", reason: { kind: "link_failing", status: 503, since: WALL0 + 500 + 5000 } });
+    const failingFor = io.time() - (500 + 5000);
+    expect(failingFor).toBeGreaterThanOrEqual(MIN5);
+    expect(failingFor).toBeLessThan(MIN5 + 2000 + 5000);
+  });
+
+  it("the pause between calls grows like the read pauses and stays at 2 s", async () => {
+    const io = fakeIo({ read: [ok("203.0.113.1")], change: times(200, answer(503)) });
+    await collect(runTest(opts(), io));
+    expect(io.sleeps.slice(0, 6)).toEqual([250, 500, 1000, 2000, 2000, 2000]);
+    expect(Math.max(...io.sleeps)).toBe(2000);
+  });
+
+  it("no network to the link for 5 minutes: failed rotation, stop since the first failure", async () => {
+    const io = fakeIo({ read: [ok("203.0.113.1")], change: times(400, unreachable()) });
+    const events = await collect(runTest(opts(), io));
+    expect(rotations(events).map((r) => r.failure)).toEqual([{ kind: "link_unreachable", detail: "curl exit 7" }]);
+    expect(last(events)).toEqual({ type: "stopped", reason: { kind: "link_unreachable", since: WALL0 + 1500 } });
+    expect(io.time() - 1500).toBeGreaterThanOrEqual(MIN5);
+  });
+
+  it("a short loss of network to the link: the rotation goes on", async () => {
+    const io = fakeIo({
+      read: [ok("203.0.113.1"), ok("203.0.113.2")],
+      change: [unreachable(), unreachable(), answer(200, null, 500)],
+    });
+    const events = await collect(runTest(opts(), io), 2);
+    expect(rotations(events)[0]).toMatchObject({ n: 1, outcome: "new", ip: "203.0.113.2" });
+    expect(io.sleeps).toEqual([250, 500]);
+  });
+
+  it("a rejection while polling stops at once without a record", async () => {
+    const io = fakeIo({ read: [ok("203.0.113.1")], change: [ROUTER_DOWN(), answer(401)] });
+    const events = await collect(runTest(opts(), io));
+    expect(rotations(events)).toEqual([]);
+    expect(last(events)).toEqual({ type: "stopped", reason: { kind: "link_rejected", status: 401 } });
+  });
+
+  it("change_timeout while polling starts the 5 minutes again", async () => {
+    const io = fakeIo({
+      read: [ok("203.0.113.1"), ok("203.0.113.2")],
+      change: [ROUTER_DOWN(), answer(504, "change_timeout", 6 * 60_000), ROUTER_DOWN(), answer(200, null, 500)],
+    });
+    const events = await collect(runTest(opts(), io), 2);
+    expect(rotations(events)[0]).toMatchObject({ n: 1, outcome: "new", ip: "203.0.113.2" });
+    expect(io.sleeps).toEqual([250, 250]);
+  });
+
+  it("abort during a pause between calls: the generator rejects, nothing is recorded, no next call", async () => {
+    const ctrl = new AbortController();
+    const reason = new Error("lease lost");
+    const io = fakeIo({ read: [ok("203.0.113.1")], change: [ROUTER_DOWN(), answer(200)] });
+    const aborting = {
+      ...io,
+      sleep: (ms: number, signal: AbortSignal) => {
+        ctrl.abort(reason);
+        return io.sleep(ms, signal);
+      },
+    };
+    const gen = runTest(opts(), aborting, ctrl.signal);
+    await gen.next();
+    await expect(gen.next()).rejects.toBe(reason);
+    expect(io.log).toEqual(["read", "change"]);
   });
 });

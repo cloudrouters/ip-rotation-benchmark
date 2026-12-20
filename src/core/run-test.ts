@@ -1,16 +1,19 @@
 import {
   FAILURES_TO_STOP,
+  LINK_RETRY_WINDOW_MS,
   NEW_IP_WINDOW_MS,
   classifyAnswer,
   nextReadPause,
   stopAfter,
 } from "./outcome.js";
+import type { LinkFailure } from "./outcome.js";
 import { ROTATION_COUNTS } from "./types.js";
 import type { Io, Options, RotationFailure, RotationRecord, StopReason, TestEvent } from "./types.js";
 
 const NEVER = new AbortController().signal;
 
-type RotationResult = { record: RotationRecord } | { stop: StopReason };
+/** A record, a stop without a record, or a record that itself stops the test. */
+type RotationResult = { record: RotationRecord; stop?: StopReason } | { stop: StopReason };
 
 /**
  * Runs one test. The next rotation starts only when the consumer asks for the next
@@ -45,7 +48,7 @@ export async function* runTest(options: Options, io: Io, signal: AbortSignal = N
   const runRecords: RotationRecord[] = [];
   for (let n = (history?.records.length ?? 0) + 1; options.rotations === "infinite" || n <= options.rotations; n++) {
     const result = await rotate(n, options.linkUrl, previousIp, seen, io, signal);
-    if ("stop" in result) {
+    if (!("record" in result)) {
       yield { type: "stopped", reason: result.stop };
       return;
     }
@@ -56,7 +59,7 @@ export async function* runTest(options: Options, io: Io, signal: AbortSignal = N
       if (!seen.has(record.ip)) seen.set(record.ip, n);
     }
     yield { type: "rotation", record };
-    const stop = stopAfter(runRecords, resumed);
+    const stop = result.stop ?? stopAfter(runRecords, resumed);
     if (stop !== null) {
       yield { type: "stopped", reason: stop };
       return;
@@ -103,16 +106,28 @@ async function rotate(
     };
   };
 
+  let failingSince: { mono: number; wall: number } | null = null;
+  let pause: number | null = null;
   for (;;) {
     const answer = await io.changeIp(linkUrl, signal);
     const action = classifyAnswer(answer, io.now() - t0);
     switch (action.kind) {
       case "call_again":
+        // The link answered that the change goes on: it works, so its failures start again.
+        failingSince = null;
+        pause = null;
         continue;
       case "stop":
         return { stop: action.reason };
-      case "unreachable":
-        return done(null, { kind: "link_unreachable", detail: action.detail });
+      case "retry": {
+        failingSince ??= { mono: io.now(), wall: io.wallNow() };
+        if (io.now() - failingSince.mono >= LINK_RETRY_WINDOW_MS) {
+          return { ...done(null, action.failure), stop: linkStop(action.failure, failingSince.wall) };
+        }
+        pause = nextReadPause(pause);
+        await io.sleep(pause, signal);
+        continue;
+      }
       case "fail":
         return done(null, { kind: "link_error", status: action.status });
       case "read_once": {
@@ -127,6 +142,12 @@ async function rotate(
         return awaitNewIp(previousIp, io, signal, done);
     }
   }
+}
+
+function linkStop(failure: LinkFailure, since: number): StopReason {
+  return failure.kind === "link_unreachable"
+    ? { kind: "link_unreachable", since }
+    : { kind: "link_failing", status: failure.status, since };
 }
 
 async function awaitNewIp(

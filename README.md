@@ -17,7 +17,7 @@ npx @cloudrouters/ip-rotation-benchmark --socks5 login:password@host:port --link
 The output shows the SOCKS5 password and the link masked, one line per rotation, and at the end the result:
 
 ```
-IP rotation benchmark 1.1.0
+IP rotation benchmark 1.2.0
 SOCKS5:    socks5h://login:***@203.0.113.9:1080
 Link:      https://example.com/…ink
 Rotations: 100
@@ -46,13 +46,14 @@ Exit codes: `0` the test finished, `1` it stopped (the reason is printed), `2` a
    - **an `error` of `same_ip` or `ip_not_changed`** in the JSON answer: one read at once.
    - **504 with the `error` `change_timeout`**: the change is still running, so the link is called again in the same rotation, for up to 16 minutes from the first call.
    - **401, 403, 404, 410 or a redirect**: the test stops; nothing is recorded.
-   - **any other answer**: a failed rotation with the HTTP code; no IP is read.
+   - **a failure that may pass** (no network to the link, 429, 409 `change_in_progress`, 502, 503, 504 `change_not_started` and other 5xx): the link is called again in the same rotation after 0.25 s, then 0.5, 1 and up to 2 s, for up to 5 minutes from the first failure. A 504 `change_timeout` in between starts the 5 minutes again. When the link still fails after 5 minutes, the rotation fails and the test stops. The wait counts in the time of the rotation.
+   - **any other answer** (other 4xx; `no_unique_ip`, `ip_unverified`, `history_unavailable`, `change_interrupted`, `change_failed`, which come after a real change or with an unknown result, so a new call would change the IP again; a `change_timeout` after 16 minutes): a failed rotation with the HTTP code; no IP is read.
 3. Records the outcome:
    - **new IP**: an IP not seen in this test before;
    - **repeat** ("Same IP as rotation N"): an IP seen before, the start IP included;
    - **failed**: no new IP within 5 minutes, the link failed or could not be reached, or no read through SOCKS5 succeeded.
 
-The test stops after three failed rotations of the same kind in a row (the link fails, the link cannot be reached, SOCKS5 does not answer), and when the very first rotation brings no new IP within 5 minutes: then the link most likely does not change the IP at all.
+The test stops when the link keeps failing or cannot be reached for 5 minutes, after three failed rotations of the same kind in a row (the link gives an answer that is not retried, SOCKS5 does not answer), and when the very first rotation brings no new IP within 5 minutes: then the link most likely does not change the IP at all.
 
 The exit IP is read from `api.ipify.org`, `ipv4.icanhazip.com` and `2ip.io`. The test keeps to the service that answered and moves to the next one when it fails. An answer counts only if it is an IPv4 address that can be an exit IP (not a private, loopback or carrier-NAT address).
 

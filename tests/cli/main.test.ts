@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { runCli, type CliDeps } from "../../src/cli/main.js";
 import type { Io } from "../../src/core/types.js";
-import { answer, fakeIo, ok, unreachable } from "../helpers/fake-io.js";
+import { answer, fakeIo, ok, times, unreachable } from "../helpers/fake-io.js";
 import { VERSION } from "../../src/version.js";
 
 const SOCKS = "user:secret@203.0.113.9:1080";
@@ -112,14 +112,14 @@ describe("runCli", () => {
   });
 
   it("a stop prints its reason and no result; exit 1", async () => {
-    const io = fakeIo({ read: [ok("203.0.113.1")], change: [unreachable(), unreachable(), unreachable()] });
+    const io = fakeIo({ read: [ok("203.0.113.1")], change: times(400, unreachable()) });
     const t = deps(io);
     const code = await runCli(["--socks5", SOCKS, "--link", LINK, "--rotations", "100"], t.d);
     expect(code).toBe(1);
     const lines = t.text().split("\n");
     expect(lines.slice(-3)).toEqual([
       "",
-      "Stopped at 3 of 100. Can’t reach the IP change link since 14:02. Check that it works.",
+      "Stopped at 1 of 100. Can’t reach the IP change link since 14:02. Check that it works.",
       "",
     ]);
     expect(t.text()).not.toContain("Summary");

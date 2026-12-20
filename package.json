@@ -1,6 +1,6 @@
 {
   "name": "@cloudrouters/ip-rotation-benchmark",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Measures how fast and how reliably an IP change link gives a new exit IP through SOCKS5",
   "author": "CloudRouters",
   "license": "MIT",
